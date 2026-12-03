@@ -134,6 +134,35 @@ isaaclab.bat -p C:\isaac\harvest_rl\scripts\check_terrain.py --mode orchard
 isaaclab.bat -p C:\isaac\harvest_rl\scripts\check_terrain.py --mode snapshot
 ```
 
+## Unified orchard (G1)
+
+`Harvest-G1-Orchard-v0` (`G1HarvestOrchardEnvCfg` in `harvest_rl/g1_harvest/env_cfg.py`) puts the whole G1
+harvesting task inside an orchard block on the rough ground:
+
+- **Rows of apple trees**: 5 rows x 5 trees (4.0 m between rows, 3.0 m within a row, +-15 cm jitter).
+  The centre slot is the work tree the robot harvests: it is re-drawn every reset from the tree
+  library (shape and pose) and carries the 1-3 physical apples. The other 24 trees are static.
+- **Every tree looks different**: each row tree gets its own seeded height (x0.82-1.22), canopy spread,
+  pruning, mirroring, yaw, bark colour, leaf green (plus per-leaf colour jitter), leaf size and
+  density, and 12-45 decorative apples of one variety (Gala, Red Delicious, Golden, Granny Smith,
+  Honeycrisp). The 8 work-tree variants also have their own bark and leaf colours.
+- **Rough terrain** as above, with a flat pad under every trunk and the robot's feet. Tiles grow to
+  21 m to hold the block, so this preset defaults to 16 envs.
+- **Safety**: a row tree whose wood would enter the robot's workspace is re-yawed (or its slot left
+  empty); row trees collide (static wood) unless `OrchardLayout.colliders = False`.
+
+Any stage preset can be put in the orchard with `cfg.orchard_rows = True`; `cfg.orchard` (an
+`OrchardLayout`) sets rows, spacing, seed and colliders. Assets are generated into
+`harvest_rl/assets/generated/orchard/` on first use.
+
+```bat
+:: render the orchard (one env; multi-env renders come out blank on this machine)
+isaaclab.bat -p C:\isaac\harvest_isaac\harvest_rl\scripts\snapshot_g1_harvest.py --cfg G1HarvestOrchardEnvCfg ^
+    --eye 8.5 -9.5 4.8 --lookat 0.0 -0.3 0.9 --width 1600 --height 900 --out outputs\orchard_overview.png
+:: offline tests: unique trees, rows on the grid, workspace kept clear, trunks on pads
+python -m pytest tests\test_orchard_layout.py
+```
+
 ## The stem
 
 The apple is the **YCB `013_apple`** scan at real size (7.5 × 7.5 × 7.2 cm, textured,

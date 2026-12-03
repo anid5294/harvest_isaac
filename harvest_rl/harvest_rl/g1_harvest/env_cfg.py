@@ -17,6 +17,8 @@ Stage  Config                                  What varies / what counts as succ
                                                G1-mounted basket after release.
 5      ``G1HarvestFullEnvCfg``                 + tree geometry library (train split), tree pose,
                                                1-3 apples; curriculum grows the pose variation.
+5+     ``G1HarvestOrchardEnvCfg``              stage 5 inside a full orchard block: rows of
+                                               unique static apple trees around the work tree.
 6      ``G1HarvestHeldOutEnvCfg``              held-out trees, out-of-range masses/thresholds;
                                                evaluation only (no curriculum).
 =====  ======================================  =================================================
@@ -31,6 +33,7 @@ from isaaclab_physx.physics import PhysxCfg
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCfg
+from isaaclab.cloner.cloner_strategies import random as random_clone_strategy
 from isaaclab.envs import DirectRLEnvCfg
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import ContactSensorCfg
@@ -42,7 +45,15 @@ from isaaclab.visualizers import VisualizerCfg
 from ..orchard_env_cfg import FRUIT
 from ..robot import G1_DEX3, G1_USD
 from ..terrain import orchard_terrain_cfg
-from .assets_gen import TREE_LIBRARY, BasketSpec, ensure_apple_sizes, ensure_robot_with_basket, ensure_tree_library
+from .assets_gen import (
+    TREE_LIBRARY,
+    BasketSpec,
+    OrchardLayout,
+    ensure_apple_sizes,
+    ensure_orchard_block,
+    ensure_robot_with_basket,
+    ensure_tree_library,
+)
 from .stem import StemParams
 
 ROBOT_POS = (FRUIT.center[0] + 0.10, FRUIT.center[1] - 0.43, 0.80)
@@ -70,6 +81,8 @@ class G1HarvestSceneCfg(InteractiveSceneCfg):
         init_state=AssetBaseCfg.InitialStateCfg(rot=(0.3827, 0.0, 0.0, 0.9239)),
     )
     tree: RigidObjectCfg = MISSING
+    orchard: AssetBaseCfg | None = None
+    """Static rows of unique apple trees around the work tree (``G1HarvestEnvCfg.orchard_rows``)."""
     robot: ArticulationCfg = MISSING
     # Apple_0..K-1 and Stem_0..K-1 are added in G1HarvestEnvCfg.__post_init__.
     apple_contact: ContactSensorCfg = MISSING
@@ -116,6 +129,10 @@ class G1HarvestEnvCfg(DirectRLEnvCfg):
     frame) below ``robot_clearance_height`` [m]."""
     robot_clearance_height: float = 1.45
     basket_clearance_radius: float = 0.20
+
+    # -- orchard rows around the work tree (visual context + static wood; see assets_gen.OrchardLayout)
+    orchard_rows: bool = False
+    orchard: OrchardLayout = OrchardLayout()
 
     # -- apples
     num_apples: int = 3
@@ -200,11 +217,20 @@ class G1HarvestEnvCfg(DirectRLEnvCfg):
         if unknown:
             raise ValueError(f"Unknown tree variants {unknown}; library has {list(by_name)}")
         s = self.scene
+        # Random prototype assignment: with the default round-robin, small scenes cycle through all
+        # apple-size combinations before the tree changes, so every env would get the same tree.
+        # The env reads each env's actual tree/apple prototype back from the USD.
+        s.clone_cfg.clone_strategy = random_clone_strategy
         # Flat pads: the trunk may move up to tree_shift_range[1] from the tile centre.
-        s.terrain = orchard_terrain_cfg(
-            [(0.0, 0.0, self.tree_shift_range[1] + 0.35), (ROBOT_POS[0], ROBOT_POS[1], 0.45)],
-            num_envs=s.num_envs, env_spacing=s.env_spacing,
-        )
+        keepouts = [(0.0, 0.0, self.tree_shift_range[1] + 0.35), (ROBOT_POS[0], ROBOT_POS[1], 0.45)]
+        if self.orchard_rows:
+            block = ensure_orchard_block(self.orchard, ROBOT_POS, ROBOT_YAW)
+            s.orchard = AssetBaseCfg(prim_path="{ENV_REGEX_NS}/Orchard", spawn=sim_utils.UsdFileCfg(usd_path=block["usd"]))
+            keepouts += [(x, y, 0.35) for x, y in block["trunks"]]
+            # One terrain tile per env must hold the whole block plus the outer crowns.
+            extent = max([abs(c) for xy in block["trunks"] for c in xy] + [0.0]) + 2.2
+            s.env_spacing = max(s.env_spacing, float(math.ceil(2.0 * extent)))
+        s.terrain = orchard_terrain_cfg(keepouts, num_envs=s.num_envs, env_spacing=s.env_spacing)
         s.tree = RigidObjectCfg(
             prim_path="{ENV_REGEX_NS}/Tree",
             spawn=sim_utils.MultiUsdFileCfg(
@@ -336,6 +362,15 @@ class G1HarvestFullEnvCfg(G1HarvestPlaceEnvCfg):
     num_apples: int = 3
     num_apples_range: tuple[int, int] = (1, 3)
     curriculum: bool = True
+
+
+@configclass
+class G1HarvestOrchardEnvCfg(G1HarvestFullEnvCfg):
+    """Unified orchard: stage-5 randomization (work tree geometry + pose, 1-3 apples, physics)
+    inside rows of unique static apple trees on rough ground. Tiles are ~21 m, so fewer envs."""
+
+    scene: G1HarvestSceneCfg = G1HarvestSceneCfg(num_envs=16, env_spacing=5.0, replicate_physics=True)
+    orchard_rows: bool = True
 
 
 @configclass

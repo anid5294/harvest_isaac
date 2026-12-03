@@ -34,7 +34,7 @@ from pathlib import Path
 from ..tree import APPLE_DIR, APPLE_USD, ASSET_DIR, TREE_JSON
 
 GENERATED_DIR = ASSET_DIR / "generated"
-GENERATOR_VERSION = 4
+GENERATOR_VERSION = 6
 
 APPLE_HALF_EXTENTS = tuple(json.loads((APPLE_DIR / "half_extents.json").read_text())["half_extents_m"])
 STEM_LENGTH = 0.025
@@ -117,17 +117,39 @@ class TreeVariantSpec:
     """Mirror the branch arrangement (x -> -x)."""
     split: str = "train"
     """``"train"`` or ``"heldout"`` (never seen in training; stage-6 evaluation)."""
+    # -- appearance (visual only; physics is unaffected)
+    bark_color: tuple[float, float, float] = (0.26, 0.13, 0.055)
+    leaf_color: tuple[float, float, float] = (0.12, 0.32, 0.05)
+    leaf_color_jitter: float = 0.15
+    """Per-leaf relative brightness/hue jitter, so a canopy is not one flat green."""
+    leaf_keep: float = 1.0
+    """Fraction of leaves kept (canopy density)."""
+    leaf_scale: float = 1.0
+    leaf_multiplier: int = 2
+    """Leaf blades per source leaf: extra blades are scattered (+-6 cm, random tilt) around
+    each original one, filling out the sparse OrchardBench canopy."""
+    fruit_count: int = 0
+    """Decorative (visual-only) apples; 0 for the work trees, whose apples are physical."""
+    fruit_colors: tuple[tuple[float, float, float], ...] = ((0.75, 0.08, 0.06),)
+    fruit_scale: float = 1.0
 
 
 TREE_LIBRARY: tuple[TreeVariantSpec, ...] = (
     TreeVariantSpec("seed42", seed=0),
-    TreeVariantSpec("tall_narrow", seed=1, height_scale=1.12, canopy_scale=0.90, prune_fraction=0.10),
-    TreeVariantSpec("short_wide_mirror", seed=2, height_scale=0.90, canopy_scale=1.15, prune_fraction=0.10, mirror=True),
-    TreeVariantSpec("pruned_mirror", seed=3, prune_fraction=0.30, mirror=True),
-    TreeVariantSpec("wide_dense", seed=4, height_scale=1.05, canopy_scale=1.08),
-    TreeVariantSpec("compact_mirror", seed=5, height_scale=0.94, canopy_scale=0.94, prune_fraction=0.18, mirror=True),
-    TreeVariantSpec("heldout_tall_sparse", seed=11, height_scale=1.15, canopy_scale=1.10, prune_fraction=0.28, mirror=True, split="heldout"),
-    TreeVariantSpec("heldout_low_dense", seed=12, height_scale=0.88, canopy_scale=0.92, prune_fraction=0.05, split="heldout"),
+    TreeVariantSpec("tall_narrow", seed=1, height_scale=1.12, canopy_scale=0.90, prune_fraction=0.10,
+                    bark_color=(0.30, 0.17, 0.08), leaf_color=(0.16, 0.36, 0.06), leaf_scale=0.9),
+    TreeVariantSpec("short_wide_mirror", seed=2, height_scale=0.90, canopy_scale=1.15, prune_fraction=0.10, mirror=True,
+                    bark_color=(0.22, 0.12, 0.06), leaf_color=(0.09, 0.27, 0.05), leaf_scale=1.15),
+    TreeVariantSpec("pruned_mirror", seed=3, prune_fraction=0.30, mirror=True,
+                    bark_color=(0.33, 0.20, 0.11), leaf_color=(0.20, 0.38, 0.08), leaf_keep=0.8),
+    TreeVariantSpec("wide_dense", seed=4, height_scale=1.05, canopy_scale=1.08,
+                    bark_color=(0.24, 0.15, 0.09), leaf_color=(0.10, 0.30, 0.07), leaf_scale=1.2),
+    TreeVariantSpec("compact_mirror", seed=5, height_scale=0.94, canopy_scale=0.94, prune_fraction=0.18, mirror=True,
+                    bark_color=(0.28, 0.14, 0.05), leaf_color=(0.18, 0.34, 0.04), leaf_keep=0.85),
+    TreeVariantSpec("heldout_tall_sparse", seed=11, height_scale=1.15, canopy_scale=1.10, prune_fraction=0.28, mirror=True,
+                    split="heldout", bark_color=(0.35, 0.22, 0.12), leaf_color=(0.22, 0.40, 0.10), leaf_keep=0.7),
+    TreeVariantSpec("heldout_low_dense", seed=12, height_scale=0.88, canopy_scale=0.92, prune_fraction=0.05,
+                    split="heldout", bark_color=(0.20, 0.11, 0.05), leaf_color=(0.08, 0.25, 0.04), leaf_scale=1.25),
 )
 """The tree library, ordered so that stage configs can grow variety by taking a longer prefix."""
 
@@ -180,18 +202,25 @@ def make_variant(tree: dict, spec: TreeVariantSpec) -> TreeVariant:
             "radius_start": float(b["radius_start"]), "radius_end": float(b["radius_end"]),
         })
     out_leaves = []
+    leaf_rng = random.Random(spec.seed * 7919 + 1)
     for leaf in tree.get("leaves", []):
-        if int(leaf["parent_branch_id"]) in removed:
+        if int(leaf["parent_branch_id"]) in removed or leaf_rng.random() > spec.leaf_keep:
             continue
         # Leaf blade as a diamond in the source frame, then transformed like the wood.
         q = leaf["orientation_xyzw"]
         base = leaf["position"]
         along = _quat_rotate(q, [0.0, 0.0, 1.0])
         side = _quat_rotate(q, [1.0, 0.0, 0.0])
-        length, width = float(leaf["length"]), float(leaf["width"])
-        mid = _add(base, _mul(along, 0.45 * length))
-        pts = [base, _add(mid, _mul(side, 0.5 * width)), _add(base, _mul(along, length)), _sub(mid, _mul(side, 0.5 * width))]
-        out_leaves.append({"points": [_transform_point(p, spec) for p in pts], "class": int(leaf.get("mesh_class", 0))})
+        length, width = float(leaf["length"]) * spec.leaf_scale, float(leaf["width"]) * spec.leaf_scale
+        for k in range(max(1, spec.leaf_multiplier)):
+            b, a, sd = base, along, side
+            if k > 0:  # a scattered copy: nearby base, tilted blade
+                b = _add(base, [leaf_rng.uniform(-0.06, 0.06) for _ in range(3)])
+                a = _unit(_add(along, [leaf_rng.uniform(-0.7, 0.7) for _ in range(3)]))
+                sd = _unit(_cross(a, _unit([leaf_rng.uniform(-1, 1) for _ in range(3)])))
+            mid = _add(b, _mul(a, 0.45 * length))
+            pts = [b, _add(mid, _mul(sd, 0.5 * width)), _add(b, _mul(a, length)), _sub(mid, _mul(sd, 0.5 * width))]
+            out_leaves.append({"points": [_transform_point(q, spec) for q in pts], "class": int(leaf.get("mesh_class", 0))})
     v = TreeVariant(spec, out_branches, out_leaves)
     v.branch_points = _branch_points(out_branches)
     v.sites = _apple_sites(out_branches, rng)
@@ -316,7 +345,19 @@ _MATERIALS = '''    def "Materials"
 '''
 
 
-def write_tree_usda(variant: TreeVariant, index: int, path: Path) -> None:
+def _jitter_color(rng, color, amount):
+    """Random brightness and a small yellow/blue shift of an RGB colour."""
+    b = 1.0 + rng.uniform(-amount, amount)
+    h = rng.uniform(-0.5 * amount, 0.5 * amount)
+    r, g, bl = color
+    return tuple(max(0.0, min(1.0, c)) for c in (r * b * (1 + h), g * b, bl * b * (1 - h)))
+
+
+def write_tree_usda(variant: TreeVariant, index: int, path: Path, kinematic: bool = True) -> None:
+    """Write one tree. ``kinematic``: a kinematic rigid body that the env re-poses (work trees);
+    otherwise its colliders are static (orchard-row trees)."""
+    spec = variant.spec
+    rng = random.Random(spec.seed * 104729 + 17)
     lines = [
         "#usda 1.0",
         "(",
@@ -326,13 +367,13 @@ def write_tree_usda(variant: TreeVariant, index: int, path: Path) -> None:
         ")",
         "",
         'def Xform "Tree" (',
-        '    prepend apiSchemas = ["PhysicsRigidBodyAPI"]',
+        *(['    prepend apiSchemas = ["PhysicsRigidBodyAPI"]'] if kinematic else []),
         ")",
         "{",
-        "    bool physics:kinematicEnabled = 1",
+        *(["    bool physics:kinematicEnabled = 1"] if kinematic else []),
         f"    custom int harvest:tree_variant = {index}",
-        f'    custom string harvest:tree_name = "{variant.spec.name}"',
-        _MATERIALS.format(bark="(0.26, 0.13, 0.055)", leaf="(0.12, 0.32, 0.05)"),
+        f'    custom string harvest:tree_name = "{spec.name}"',
+        _MATERIALS.format(bark=_fmt(spec.bark_color), leaf=_fmt(spec.leaf_color)),
     ]
     # Visual wood: one merged smooth mesh.
     pts, idx = [], []
@@ -353,26 +394,48 @@ def write_tree_usda(variant: TreeVariant, index: int, path: Path) -> None:
         '        uniform token subdivisionScheme = "none"',
         "    }",
     ]
-    # Leaves: one merged visual mesh, no collision.
-    pts, idx = [], []
+    # Leaves: one merged visual mesh, no collision, a slightly different green per leaf
+    # (per-face displayColor; no material is bound, so the renderer uses these colours).
+    pts, idx, colors = [], [], []
     for leaf in variant.leaves:
         n = len(pts)
         pts += leaf["points"]
         idx += [n, n + 1, n + 2, n, n + 2, n + 3]
+        c = _jitter_color(rng, spec.leaf_color, spec.leaf_color_jitter)
+        colors += [c, c]
     if pts:
         lines += [
-            '    def Mesh "Leaves" (',
-            '        prepend apiSchemas = ["MaterialBindingAPI"]',
-            "    )",
+            '    def Mesh "Leaves"',
             "    {",
             "        uniform bool doubleSided = 1",
             f"        int[] faceVertexCounts = [{', '.join(['3'] * (len(idx) // 3))}]",
             f"        int[] faceVertexIndices = [{', '.join(map(str, idx))}]",
             f"        point3f[] points = {_fmt_list(pts)}",
-            "        rel material:binding = </Tree/Materials/Leaf>",
+            f"        color3f[] primvars:displayColor = {_fmt_list(colors)} (",
+            '            interpolation = "uniform"',
+            "        )",
             '        uniform token subdivisionScheme = "none"',
             "    }",
         ]
+    # Decorative apples (visual only) hanging from this tree's own stem sites.
+    if spec.fruit_count > 0 and variant.sites:
+        chosen = rng.sample(variant.sites, min(spec.fruit_count, len(variant.sites)))
+        lines += ['    def Scope "Fruit"', "    {"]
+        for k, anchor in enumerate(chosen):
+            s_k = spec.fruit_scale * rng.uniform(0.9, 1.1)
+            c = hanging_center(anchor, s_k)
+            col = _jitter_color(rng, rng.choice(spec.fruit_colors), 0.12)
+            lines += [
+                f'        def Sphere "F{k}"',
+                "        {",
+                f"            double radius = {APPLE_HALF_EXTENTS[0] * s_k:.4f}",
+                f"            color3f[] primvars:displayColor = [{_fmt(col)}]",
+                f"            double3 xformOp:translate = {_fmt(c)}",
+                "            float3 xformOp:scale = (1, 1, 0.94)",
+                '            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]',
+                "        }",
+            ]
+        lines += ["    }"]
     # Collision: one invisible convex hull per branch (the wood the robot can hit).
     lines += ['    def Scope "WoodColliders"', "    {"]
     for b in variant.branches:
@@ -481,10 +544,11 @@ def ensure_apple_sizes(scales: tuple[float, ...]) -> list[str]:
 class BasketSpec:
     parent_body: str = "torso_link"
     """Robot link the basket is welded to."""
-    offset: tuple[float, float, float] = (0.284, 0.0, -0.264)
+    offset: tuple[float, float, float] = (0.284, 0.0, -0.314)
     """Basket frame origin (centre of the floor's top surface) in the parent link frame [m].
     Default: in front of the torso on the body midline; back wall ~16 cm in front of the pelvis
-    axis (clear of belly and thighs); rim 10 cm below the pelvis, under the resting fingers."""
+    axis (clear of belly and thighs); rim 15 cm below the pelvis, so the resting fingers clear it
+    even with the +-0.1 rad start-pose noise."""
     inner_size: tuple[float, float] = (0.22, 0.20)
     """Inner floor size along the basket x (robot forward) and y (robot left) [m]."""
     wall_height: float = 0.12
@@ -566,3 +630,135 @@ def ensure_robot_with_basket(robot_usd: Path, spec: BasketSpec, parent_pos_in_ro
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines), encoding="utf-8")
     return str(path)
+
+
+# ---------------------------------------------------------------------------------------
+# Orchard rows around the work tree
+# ---------------------------------------------------------------------------------------
+
+APPLE_VARIETIES: dict[str, tuple[tuple[float, float, float], ...]] = {
+    "gala": ((0.80, 0.22, 0.08), (0.85, 0.35, 0.10), (0.72, 0.12, 0.07)),
+    "red_delicious": ((0.55, 0.04, 0.05), (0.62, 0.06, 0.07), (0.48, 0.03, 0.05)),
+    "golden": ((0.86, 0.72, 0.20), (0.80, 0.68, 0.25), (0.90, 0.78, 0.30)),
+    "granny_smith": ((0.42, 0.68, 0.18), (0.50, 0.72, 0.22), (0.38, 0.62, 0.15)),
+    "honeycrisp": ((0.82, 0.25, 0.10), (0.86, 0.55, 0.18), (0.75, 0.15, 0.08)),
+}
+"""Fruit colour palettes (linear RGB) of common apple varieties, for decorative apples."""
+
+LEAF_GREENS = ((0.12, 0.32, 0.05), (0.09, 0.26, 0.05), (0.17, 0.37, 0.07), (0.20, 0.40, 0.09), (0.10, 0.29, 0.08))
+BARKS = ((0.26, 0.13, 0.055), (0.30, 0.18, 0.09), (0.22, 0.12, 0.06), (0.34, 0.22, 0.13), (0.20, 0.11, 0.05))
+
+
+@dataclass
+class OrchardLayout:
+    """Rows of apple trees around the robot's work tree (env-local metres; rows run along x).
+
+    The work tree (the env's randomized, kinematic tree) sits in slot ``work_slot`` at the env
+    origin; every other slot gets its own static tree with a unique shape and colouring.
+    """
+
+    rows: int = 5
+    trees_per_row: int = 5
+    row_spacing: float = 4.0
+    """Distance between rows (y) [m]; the robot works in the aisle in front of the work row."""
+    tree_spacing: float = 3.0
+    """Distance between trees in a row (x) [m]."""
+    work_slot: tuple[int, int] = (2, 2)
+    """(row, column) of the work tree; it is placed at the env origin."""
+    position_jitter: float = 0.15
+    """Uniform jitter of each row tree's trunk position [m]."""
+    seed: int = 0
+    colliders: bool = True
+    """Row trees collide (static wood). Off: visual-only rows, cheaper with many envs."""
+    workspace_clearance: tuple[float, float, float, float] = (-0.35, 0.80, 0.55, 1.75)
+    """Box around the robot kept free of row-tree wood: (back, forward, half width, top z) in the
+    robot's frame [m]. Row trees are re-yawed (or the slot left empty) until they clear it."""
+
+
+def _row_tree_spec(rng: random.Random, name: str, seed: int) -> TreeVariantSpec:
+    variety = rng.choice(sorted(APPLE_VARIETIES))
+    return TreeVariantSpec(
+        name=name, seed=seed, split="orchard",
+        height_scale=rng.uniform(0.82, 1.22), canopy_scale=rng.uniform(0.82, 1.18),
+        prune_fraction=rng.uniform(0.0, 0.35), mirror=rng.random() < 0.5,
+        bark_color=_jitter_color(rng, rng.choice(BARKS), 0.10),
+        leaf_color=_jitter_color(rng, rng.choice(LEAF_GREENS), 0.12),
+        leaf_color_jitter=rng.uniform(0.10, 0.22), leaf_keep=rng.uniform(0.6, 1.0), leaf_scale=rng.uniform(0.8, 1.3),
+        leaf_multiplier=rng.randint(3, 5),
+        fruit_count=rng.randint(12, 45), fruit_colors=APPLE_VARIETIES[variety], fruit_scale=rng.uniform(0.85, 1.12),
+    )
+
+
+def _clear_of_workspace(points, x, y, yaw, robot_pos, robot_yaw, box) -> bool:
+    back, fwd, half_w, top = box
+    c, s = math.cos(yaw), math.sin(yaw)
+    cr, sr = math.cos(-robot_yaw), math.sin(-robot_yaw)
+    for px, py, pz, r in points:
+        wx, wy = x + c * px - s * py - robot_pos[0], y + s * px + c * py - robot_pos[1]
+        fx, ly = cr * wx - sr * wy, sr * wx + cr * wy
+        if pz < top and back - r < fx < fwd + r and abs(ly) < half_w + r:
+            return False
+    return True
+
+
+def ensure_orchard_block(layout: OrchardLayout, robot_pos, robot_yaw: float) -> dict:
+    """Build (if needed) the orchard rows as one USD and return
+    ``{"usd", "trees": [{"name", "slot", "x", "y", "yaw", "variety"...}], "trunks": [(x, y)], "dropped": [...]}``."""
+    key_src = json.dumps([asdict(layout), list(robot_pos), robot_yaw, GENERATOR_VERSION, _library_key()], sort_keys=True)
+    key = hashlib.sha256(key_src.encode()).hexdigest()[:12]
+    out_dir = GENERATED_DIR / "orchard" / key
+    index_path = out_dir / "orchard.json"
+    if index_path.exists():
+        index = json.loads(index_path.read_text())
+        if Path(index["usd"]).exists():
+            return index
+    tree = json.loads(TREE_JSON.read_text())
+    rng = random.Random(layout.seed)
+    wr, wc = layout.work_slot
+    trees, dropped = [], []
+    for r in range(layout.rows):
+        for c in range(layout.trees_per_row):
+            if (r, c) == (wr, wc):
+                continue
+            name = f"row{r}_tree{c}"
+            spec = _row_tree_spec(rng, name, seed=1000 + layout.seed * 100 + r * layout.trees_per_row + c)
+            v = make_variant(tree, spec)
+            x = (c - wc) * layout.tree_spacing + rng.uniform(-1, 1) * layout.position_jitter
+            y = (r - wr) * layout.row_spacing + rng.uniform(-1, 1) * layout.position_jitter
+            yaw0 = rng.uniform(0, 2 * math.pi)
+            for k in range(12):
+                yaw = yaw0 + k * math.pi / 6
+                if _clear_of_workspace(v.branch_points, x, y, yaw, robot_pos, robot_yaw, layout.workspace_clearance):
+                    break
+            else:
+                dropped.append(name)
+                continue
+            usd = out_dir / "trees" / f"{name}.usda"
+            write_tree_usda(v, -1, usd, kinematic=False)
+            variety = next(k for k, val in APPLE_VARIETIES.items() if val == spec.fruit_colors)
+            trees.append({"name": name, "slot": [r, c], "x": x, "y": y, "yaw": yaw, "usd": str(usd), "variety": variety,
+                          "height": max(p[2] for p in v.branch_points), "branches": len(v.branches),
+                          "leaves": len(v.leaves), "fruit": min(spec.fruit_count, len(v.sites))})
+    lines = ["#usda 1.0", "(", '    defaultPrim = "Orchard"', "    metersPerUnit = 1", '    upAxis = "Z"', ")", "",
+             'def Xform "Orchard"', "{"]
+    for t in trees:
+        rel = Path(t["usd"]).relative_to(out_dir).as_posix()
+        half = t["yaw"] / 2
+        lines += [
+            f'    def Xform "{t["name"]}" (',
+            f"        prepend references = @./{rel}@",
+            "    )",
+            "    {",
+            f"        double3 xformOp:translate = ({t['x']:.4f}, {t['y']:.4f}, 0)",
+            f"        quatd xformOp:orient = ({math.cos(half):.6f}, 0, 0, {math.sin(half):.6f})",
+            '        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]',
+        ]
+        if not layout.colliders:
+            lines += ['        over "WoodColliders" (', "            active = false", "        )", "        {", "        }"]
+        lines += ["    }"]
+    lines += ["}", ""]
+    usd = out_dir / "orchard.usda"
+    usd.write_text("\n".join(lines), encoding="utf-8")
+    index = {"key": key, "usd": str(usd), "trees": trees, "trunks": [(t["x"], t["y"]) for t in trees], "dropped": dropped}
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+    return index

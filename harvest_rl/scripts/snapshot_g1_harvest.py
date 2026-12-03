@@ -13,6 +13,10 @@ parser.add_argument("--num_envs", type=int, default=1, help="multi-env rendering
 parser.add_argument("--show", type=int, default=1, help="panels in the grid")
 parser.add_argument("--variation", type=float, default=1.0, help="tree pose variation (curriculum level) to show")
 parser.add_argument("--out", default="outputs/g1_harvest_snapshot.png")
+parser.add_argument("--eye", type=float, nargs=3, default=(2.4, -3.6, 1.8), help="camera position, env frame [m]")
+parser.add_argument("--lookat", type=float, nargs=3, default=(0.6, -1.2, 0.95), help="camera target, env frame [m]")
+parser.add_argument("--width", type=int, default=960)
+parser.add_argument("--height", type=int, default=640)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 args.enable_cameras = True
@@ -46,7 +50,7 @@ def main():
     cfg.num_rerenders_on_reset = 2
     # One camera per env; its world pose is set explicitly after the scene is built.
     cfg.scene.snapshot_camera = CameraCfg(
-        prim_path="{ENV_REGEX_NS}/SnapshotCamera", update_period=0.0, width=960, height=640, data_types=["rgb"],
+        prim_path="{ENV_REGEX_NS}/SnapshotCamera", update_period=0.0, width=args.width, height=args.height, data_types=["rgb"],
         spawn=sim_utils.PinholeCameraCfg(focal_length=15.0, focus_distance=3.0, horizontal_aperture=20.955, clipping_range=(0.05, 30.0)),
     )
     env = G1HarvestEnv(cfg)
@@ -65,17 +69,14 @@ def main():
     order += [i for i in range(env.num_envs) if i not in order]
     order = order[: args.show]
     cam = env.scene["snapshot_camera"]
-    eye_local = torch.tensor((2.4, -3.6, 1.8), device=env.device)
-    target_local = torch.tensor((0.6, -1.2, 0.95), device=env.device)
+    eye_local = torch.tensor(args.eye, device=env.device)
+    target_local = torch.tensor(args.lookat, device=env.device)
     o = env.scene.env_origins
     cam.set_world_poses_from_view(eye_local + o, target_local + o)
     for _ in range(15):
         env.sim.render()
         cam.update(dt=0.0, force_recompute=True)
     rgb = cam.data.output["rgb"][..., :3].cpu().numpy().astype(np.uint8)
-    print("[snapshot-debug] cam pos", cam.data.pos_w[:2].tolist(), "quat", cam.data.quat_w_world[:2].tolist(),
-          "origins", o[:2].tolist(), "rgb dtype/shape", cam.data.output["rgb"].dtype, tuple(cam.data.output["rgb"].shape),
-          "min/max", int(rgb.min()), int(rgb.max()))
     imgs = [rgb[i] for i in order]
     cols = math.ceil(math.sqrt(len(imgs)))
     rows = math.ceil(len(imgs) / cols)

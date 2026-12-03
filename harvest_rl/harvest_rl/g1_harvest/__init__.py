@@ -14,6 +14,7 @@ Gym ID                             Config (``harvest_rl.g1_harvest.env_cfg``)
 ``Harvest-G1-S4-Place-v0``         ``G1HarvestPlaceEnvCfg``
 ``Harvest-G1-S5-Full-v0``          ``G1HarvestFullEnvCfg``
 ``Harvest-G1-S6-HeldOut-v0``       ``G1HarvestHeldOutEnvCfg``
+``Harvest-G1-Orchard-v0``          ``G1HarvestOrchardEnvCfg`` (unified: stage 5 inside orchard rows)
 =================================  =====================================================
 """
 
@@ -26,6 +27,7 @@ TASKS = {
     "Harvest-G1-S4-Place-v0": "G1HarvestPlaceEnvCfg",
     "Harvest-G1-S5-Full-v0": "G1HarvestFullEnvCfg",
     "Harvest-G1-S6-HeldOut-v0": "G1HarvestHeldOutEnvCfg",
+    "Harvest-G1-Orchard-v0": "G1HarvestOrchardEnvCfg",
 }
 
 
