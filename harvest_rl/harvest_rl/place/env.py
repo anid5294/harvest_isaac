@@ -17,7 +17,8 @@ from collections.abc import Sequence
 
 import torch
 
-from ..orchard_env_cfg import BASKET_INNER_SIZE, FRUIT
+from ..compat import as_torch
+from ..orchard_env_cfg import BASKET_INNER_SIZE
 from ..pluck.env import PluckEnv
 from .env_cfg import PlaceEnvCfg
 
@@ -44,19 +45,19 @@ class PlaceEnv(PluckEnv):
         valid = self._valid.float()
 
         d_reach = torch.linalg.norm(self._grasp_point() - apple, dim=-1)
-        rest_spot = self._basket_pos + torch.tensor([0.0, 0.0, 0.01 + FRUIT.half_extents[2]], device=self.device)
+        rest_spot = self._basket_pos + torch.tensor([0.0, 0.0, 0.01 + self.cfg.fruit.half_extents[2]], device=self.device)
         d_basket = torch.linalg.norm(apple - rest_spot, dim=-1)
 
         # Release potential: only once the plucked apple is low inside the basket walls.
         rel = apple - self._basket_pos
-        r = FRUIT.radius
+        r = self.cfg.fruit.radius
         in_zone = (
             self._plucked & ~attached
             & (rel[:, 0].abs() < BASKET_INNER_SIZE[0] / 2 - 0.01 - r)
             & (rel[:, 1].abs() < BASKET_INNER_SIZE[1] / 2 - 0.01 - r)
-            & (rel[:, 2] < 0.01 + FRUIT.half_extents[2] + 0.08)
+            & (rel[:, 2] < 0.01 + self.cfg.fruit.half_extents[2] + 0.08)
         )
-        hand = self._robot.data.joint_pos.torch[:, self._hand_ids].abs().max(-1).values
+        hand = as_torch(self._robot.data.joint_pos)[:, self._hand_ids].abs().max(-1).values
         openness = 1.0 - torch.clamp(hand, 0.0, 1.2) / 1.2
         away = torch.clamp(h.hand_distance / 0.2, 0.0, 1.0) * h.opened.float()
         phi_release = in_zone.float() * (0.5 * openness + 0.5 * away)
